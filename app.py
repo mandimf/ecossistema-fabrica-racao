@@ -20,7 +20,7 @@ ABA_PRODUTOS = "Produtos"
 ABA_GARANTIAS = "Garantias_Ativos"
 LOGO_PATH = "logo_cfs.png"
 
-ESPECIES_OPCOES = ["Ruminantes", "Aves", "Suínos", "Pet", "Aqua", "Outros"]
+ESPECIES_OPCOES = ["", "Ruminantes", "Aves", "Suínos", "Pet", "Aqua", "Outros"]
 PONTOS_APLICACAO = ["Misturador", "Matéria-prima", "Produto acabado", "Outros"]
 
 CATEGORIAS_OFICIAIS = [
@@ -45,7 +45,6 @@ COLUNAS_PRODUTOS = [
     "linha",
     "produto",
     "estado_fisico",
-    "limite_regulatorio",
     "composicao",
     "ft_revisao",
     "ft_data",
@@ -102,10 +101,10 @@ def fmt_br(valor: float, casas: int = 2) -> str:
     return texto.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def parse_numero_br(texto: str, fallback: float) -> Tuple[float, bool]:
+def parse_numero_br(texto: Any, fallback: float = 0.0) -> Tuple[float, bool]:
     limpo = str(texto or "").strip().replace(" ", "")
     if not limpo:
-        return fallback, False
+        return fallback, True
     if "," in limpo:
         limpo = limpo.replace(".", "").replace(",", ".")
     elif re.match(r"^\d{1,3}(\.\d{3})+$", limpo):
@@ -118,24 +117,29 @@ def parse_numero_br(texto: str, fallback: float) -> Tuple[float, bool]:
 
 def input_numero_br(
     label: str,
-    value: float,
+    value: Optional[float],
     key: str,
     casas: int = 2,
     min_value: Optional[float] = None,
     max_value: Optional[float] = None,
-    obs: str = "",
+    permitir_vazio: bool = False,
+    placeholder: str = "",
 ) -> float:
-    raw = st.text_input(label, value=fmt_br(float(value), casas), key=key)
-    if obs:
-        st.markdown(
-            f"<div style='color:#6c757d; font-style:italic; font-size:0.82rem; "
-            f"margin-top:-12px; margin-bottom:10px;'>{obs}</div>",
-            unsafe_allow_html=True,
-        )
-    num, ok = parse_numero_br(raw, float(value))
+    if key not in st.session_state:
+        if permitir_vazio and (value is None or float(value) == 0.0):
+            st.session_state[key] = ""
+        else:
+            st.session_state[key] = fmt_br(float(value or 0.0), casas)
+
+    raw = st.text_input(label, key=key, placeholder=placeholder)
+    if permitir_vazio and str(raw or "").strip() == "":
+        return 0.0
+
+    fallback = float(value or 0.0)
+    num, ok = parse_numero_br(raw, fallback)
     if not ok:
         st.warning(f"Valor inválido em '{label}'. Use números (ex.: 100).")
-        return float(value)
+        return fallback
     if min_value is not None and num < min_value:
         num = min_value
     if max_value is not None and num > max_value:
@@ -336,12 +340,78 @@ def calcular_entrega_ativos(
     }
 
 
+def sincronizar_estado_widgets() -> None:
+    """Garante que qualquer valor digitado nas caixas antes de clicar fora ou mudar de etapa seja persistido."""
+    campos_cadastro = [
+        "consultor_nome",
+        "consultor_email",
+        "consultor_telefone",
+        "cliente_nome",
+        "cliente_cnpj",
+        "cliente_contato",
+        "cliente_email",
+    ]
+    for campo in campos_cadastro:
+        k_widget = f"in_{campo}"
+        if k_widget in st.session_state:
+            st.session_state[campo] = st.session_state[k_widget]
+
+    for m in st.session_state.get("misturadores", []):
+        mid = m["id"]
+        if f"mist_tam_{mid}" in st.session_state:
+            num, ok = parse_numero_br(st.session_state[f"mist_tam_{mid}"], float(m.get("tamanho", 0.0)))
+            if ok:
+                m["tamanho"] = max(num, 0.0)
+        if f"mist_un_{mid}" in st.session_state:
+            m["unidade"] = st.session_state[f"mist_un_{mid}"]
+        if f"mist_obs_{mid}" in st.session_state:
+            m["observacao"] = st.session_state[f"mist_obs_{mid}"]
+
+    for sp in st.session_state.get("volumes_especies", []):
+        sid = sp["id"]
+        if f"esp_sel_{sid}" in st.session_state:
+            sp["especie"] = st.session_state[f"esp_sel_{sid}"]
+        if f"esp_vol_{sid}" in st.session_state:
+            raw_v = str(st.session_state[f"esp_vol_{sid}"] or "").strip()
+            if raw_v == "":
+                sp["volume_ton"] = 0.0
+            else:
+                num, ok = parse_numero_br(raw_v, float(sp.get("volume_ton", 0.0)))
+                if ok:
+                    sp["volume_ton"] = float(round(max(num, 0.0)))
+        if f"esp_obs_{sid}" in st.session_state:
+            sp["observacao"] = st.session_state[f"esp_obs_{sid}"]
+
+    for item in st.session_state.get("cesta_aplicacao", []):
+        cid = item["id"]
+        if f"ref_{cid}" in st.session_state:
+            item["especie_ref"] = st.session_state[f"ref_{cid}"]
+        if f"ponto_{cid}" in st.session_state:
+            item["ponto_aplicacao"] = st.session_state[f"ponto_{cid}"]
+        if f"prod_{cid}" in st.session_state:
+            item["produto"] = st.session_state[f"prod_{cid}"]
+        if f"dose_{cid}" in st.session_state:
+            num, ok = parse_numero_br(st.session_state[f"dose_{cid}"], float(item.get("dosagem", 0.0)))
+            if ok:
+                item["dosagem"] = max(num, 0.0)
+        if f"obs_{cid}" in st.session_state:
+            item["observacao"] = st.session_state[f"obs_{cid}"]
+        if f"preco_{cid}" in st.session_state:
+            num, ok = parse_numero_br(st.session_state[f"preco_{cid}"], float(item.get("preco_kg", 0.0)))
+            if ok:
+                item["preco_kg"] = max(num, 0.0)
+        if f"share_{cid}" in st.session_state:
+            item["share"] = int(st.session_state[f"share_{cid}"])
+
+
 def consolidar_volumes_especies(especies_lista: List[Dict[str, Any]]) -> Dict[str, float]:
     totais_por_especie: Dict[str, float] = {}
     total_geral = 0.0
     for item in especies_lista:
-        esp = str(item.get("especie", "Outros")).strip() or "Outros"
+        esp = str(item.get("especie", "")).strip()
         vol = float(round(max(float(item.get("volume_ton", 0.0)), 0.0)))
+        if not esp:
+            continue
         totais_por_especie[esp] = totais_por_especie.get(esp, 0.0) + vol
         total_geral += vol
 
@@ -352,7 +422,35 @@ def consolidar_volumes_especies(especies_lista: List[Dict[str, Any]]) -> Dict[st
     return mapa_volumes
 
 
+def sincronizar_cesta_com_especies(lista_produtos: List[str], mapa_volumes: Dict[str, float]) -> None:
+    chaves_esp_ativas = [k for k in mapa_volumes.keys() if k != "Total Fábrica de Ração"]
+    if not chaves_esp_ativas:
+        return
+
+    cesta = st.session_state.cesta_aplicacao
+    prod_padrao = lista_produtos[0] if lista_produtos else ""
+
+    if len(cesta) == 1 and str(cesta[0].get("especie_ref", "")).strip() == "":
+        cesta[0]["especie_ref"] = chaves_esp_ativas[0]
+
+    refs_existentes = {str(it.get("especie_ref", "")).strip() for it in cesta}
+    for chave_esp in chaves_esp_ativas:
+        if chave_esp not in refs_existentes:
+            cesta.append({
+                "id": st.session_state.next_id,
+                "especie_ref": chave_esp,
+                "ponto_aplicacao": "Misturador",
+                "produto": prod_padrao,
+                "dosagem": 0.0,
+                "observacao": "",
+                "preco_kg": 0.0,
+                "share": 100,
+            })
+            st.session_state.next_id += 1
+
+
 def _ir_para_etapa(destino_etapa: str) -> None:
+    sincronizar_estado_widgets()
     st.session_state["nav_etapa"] = destino_etapa
 
 
@@ -613,7 +711,7 @@ def inicializar_sessao(lista_produtos: List[str]) -> None:
         st.session_state.misturadores = [
             {
                 "id": 1,
-                "tamanho": 2000.0,
+                "tamanho": 0.0,
                 "unidade": "kg",
                 "observacao": "",
             }
@@ -623,8 +721,8 @@ def inicializar_sessao(lista_produtos: List[str]) -> None:
         st.session_state.volumes_especies = [
             {
                 "id": 1,
-                "especie": "Aves",
-                "volume_ton": 5000.0,
+                "especie": "",
+                "volume_ton": 0.0,
                 "observacao": "",
             }
         ]
@@ -634,7 +732,7 @@ def inicializar_sessao(lista_produtos: List[str]) -> None:
         st.session_state.cesta_aplicacao = [
             {
                 "id": 1,
-                "especie_ref": "Espécie: Aves",
+                "especie_ref": "",
                 "ponto_aplicacao": "Misturador",
                 "produto": prod_inicial,
                 "dosagem": 0.0,
@@ -690,6 +788,7 @@ def main() -> None:
             "Selecione a Etapa:",
             ETAPAS_NAVEGACAO,
             key="nav_etapa",
+            on_change=sincronizar_estado_widgets,
         )
 
     if erro_carga or df_produtos.empty:
@@ -700,7 +799,9 @@ def main() -> None:
     mapa_produtos = df_produtos.set_index("produto").to_dict(orient="index")
 
     inicializar_sessao(lista_produtos)
+    sincronizar_estado_widgets()
     mapa_volumes = consolidar_volumes_especies(st.session_state.volumes_especies)
+    sincronizar_cesta_com_especies(lista_produtos, mapa_volumes)
     total_fabrica_ton = mapa_volumes.get("Total Fábrica de Ração", 0.0)
 
     if modulo == ETAPAS_NAVEGACAO[0]:
@@ -708,19 +809,20 @@ def main() -> None:
         col_forn, col_cli = st.columns(2)
         with col_forn:
             st.subheader("👔 Dados do Fornecedor (Consultor CFS)")
-            st.session_state.consultor_nome = st.text_input("Nome do Consultor:", value=st.session_state.consultor_nome, placeholder="Ex.: Consultor CFS")
-            st.session_state.consultor_email = st.text_input("E-mail Corporativo:", value=st.session_state.consultor_email, placeholder="nome.sobrenome@camlinfs.com")
-            st.session_state.consultor_telefone = st.text_input("Telefone / WhatsApp:", value=st.session_state.consultor_telefone, placeholder="+55 (19) 99999-9999")
+            st.session_state.consultor_nome = st.text_input("Nome do Consultor:", value=st.session_state.consultor_nome, key="in_consultor_nome", placeholder="Ex.: Consultor CFS")
+            st.session_state.consultor_email = st.text_input("E-mail Corporativo:", value=st.session_state.consultor_email, key="in_consultor_email", placeholder="nome.sobrenome@camlinfs.com")
+            st.session_state.consultor_telefone = st.text_input("Telefone / WhatsApp:", value=st.session_state.consultor_telefone, key="in_consultor_telefone", placeholder="+55 (19) 99999-9999")
         with col_cli:
             st.subheader("🏭 Dados da Fábrica de Ração / Cliente")
-            st.session_state.cliente_nome = st.text_input("Nome da Empresa / Fábrica:", value=st.session_state.cliente_nome, placeholder="Ex.: Ração Norte Ltda")
-            st.session_state.cliente_cnpj = st.text_input("CNPJ:", value=st.session_state.cliente_cnpj, placeholder="00.000.000/0001-00")
-            st.session_state.cliente_contato = st.text_input("Responsável / Nutricionista (A/C):", value=st.session_state.cliente_contato, placeholder="Ex.: Responsável Técnico")
-            st.session_state.cliente_email = st.text_input("E-mail do Cliente:", value=st.session_state.cliente_email, placeholder="contato@empresa.com.br")
+            st.session_state.cliente_nome = st.text_input("Nome da Empresa / Fábrica:", value=st.session_state.cliente_nome, key="in_cliente_nome", placeholder="Ex.: Ração Norte Ltda")
+            st.session_state.cliente_cnpj = st.text_input("CNPJ:", value=st.session_state.cliente_cnpj, key="in_cliente_cnpj", placeholder="00.000.000/0001-00")
+            st.session_state.cliente_contato = st.text_input("Responsável / Nutricionista (A/C):", value=st.session_state.cliente_contato, key="in_cliente_contato", placeholder="Ex.: Responsável Técnico")
+            st.session_state.cliente_email = st.text_input("E-mail do Cliente:", value=st.session_state.cliente_email, key="in_cliente_email", placeholder="contato@empresa.com.br")
 
         st.markdown("---")
         st.subheader("🗂️ Histórico de Simulações Salvas na Sessão")
         if st.button("💾 Salvar Simulação Atual no CRM", type="primary"):
+            sincronizar_estado_widgets()
             if not st.session_state.cliente_nome.strip():
                 st.warning("Preencha o Nome da Empresa antes de salvar.")
             else:
@@ -766,10 +868,12 @@ def main() -> None:
             with mc1:
                 m["tamanho"] = input_numero_br(
                     f"Tamanho Misturador #{idx + 1}:",
-                    value=float(m.get("tamanho", 2000.0)),
+                    value=float(m.get("tamanho", 0.0)),
                     key=f"mist_tam_{m['id']}",
                     casas=0,
                     min_value=0.0,
+                    permitir_vazio=True,
+                    placeholder="Ex.: 2.000",
                 )
             with mc2:
                 un_atual = m.get("unidade", "kg")
@@ -801,9 +905,10 @@ def main() -> None:
             st.rerun()
 
         if st.button("➕ Adicionar misturador"):
+            sincronizar_estado_widgets()
             st.session_state.misturadores.append({
                 "id": st.session_state.next_misturador_id,
-                "tamanho": 2000.0,
+                "tamanho": 0.0,
                 "unidade": "kg",
                 "observacao": "",
             })
@@ -820,13 +925,14 @@ def main() -> None:
         for idx, sp in enumerate(st.session_state.volumes_especies):
             ec1, ec2, ec3, ec4 = st.columns([2.4, 2.0, 4.7, 0.9])
             with ec1:
-                esp_atual = sp.get("especie", "Aves")
+                esp_atual = str(sp.get("especie", ""))
                 esp_idx = ESPECIES_OPCOES.index(esp_atual) if esp_atual in ESPECIES_OPCOES else 0
                 sp["especie"] = st.selectbox(
                     f"Espécie #{idx + 1}:",
                     options=ESPECIES_OPCOES,
                     index=esp_idx,
                     key=f"esp_sel_{sp['id']}",
+                    format_func=lambda x: "Selecione..." if x == "" else x,
                 )
             with ec2:
                 sp["volume_ton"] = float(
@@ -837,6 +943,8 @@ def main() -> None:
                             key=f"esp_vol_{sp['id']}",
                             casas=0,
                             min_value=0.0,
+                            permitir_vazio=True,
+                            placeholder="Ex.: 5.000",
                         )
                     )
                 )
@@ -859,29 +967,18 @@ def main() -> None:
             st.rerun()
 
         if st.button("➕ Adicionar espécie"):
-            especies_ja_usadas = {str(x.get("especie", "")) for x in st.session_state.volumes_especies}
-            prox_esp = next((e for e in ESPECIES_OPCOES if e not in especies_ja_usadas), "Suínos")
+            sincronizar_estado_widgets()
             st.session_state.volumes_especies.append({
                 "id": st.session_state.next_especie_id,
-                "especie": prox_esp,
+                "especie": "",
                 "volume_ton": 0.0,
                 "observacao": "",
             })
             st.session_state.next_especie_id += 1
-            st.session_state.cesta_aplicacao.append({
-                "id": st.session_state.next_id,
-                "especie_ref": f"Espécie: {prox_esp}",
-                "ponto_aplicacao": "Misturador",
-                "produto": lista_produtos[0] if lista_produtos else "",
-                "dosagem": 0.0,
-                "observacao": "",
-                "preco_kg": 0.0,
-                "share": 100,
-            })
-            st.session_state.next_id += 1
             st.rerun()
 
         mapa_volumes = consolidar_volumes_especies(st.session_state.volumes_especies)
+        sincronizar_cesta_com_especies(lista_produtos, mapa_volumes)
         total_fabrica_ton = mapa_volumes.get("Total Fábrica de Ração", 0.0)
 
         st.markdown("---")
@@ -900,21 +997,6 @@ def main() -> None:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} | **Volume Total:** {fmt_br(total_fabrica_ton, 0)} ton/mês")
 
         chaves_esp_ativas = [k for k in mapa_volumes.keys() if k != "Total Fábrica de Ração"]
-        refs_existentes_cesta = {str(it.get("especie_ref", "")) for it in st.session_state.cesta_aplicacao}
-        for chave_esp in chaves_esp_ativas:
-            if chave_esp not in refs_existentes_cesta:
-                st.session_state.cesta_aplicacao.append({
-                    "id": st.session_state.next_id,
-                    "especie_ref": chave_esp,
-                    "ponto_aplicacao": "Misturador",
-                    "produto": lista_produtos[0] if lista_produtos else "",
-                    "dosagem": 0.0,
-                    "observacao": "",
-                    "preco_kg": 0.0,
-                    "share": 100,
-                })
-                st.session_state.next_id += 1
-
         if chaves_esp_ativas:
             st.caption("🐾 **Espécies carregadas da Etapa 1:** " + " | ".join(
                 f"{k.replace('Espécie: ', '')} ({fmt_br(mapa_volumes[k], 0)} ton/mês)" for k in chaves_esp_ativas
@@ -1015,12 +1097,14 @@ def main() -> None:
                 st.write("")
                 st.write("")
                 if st.button("➕ Dup", key=f"dup_{item['id']}", use_container_width=True):
+                    sincronizar_estado_widgets()
                     itens_para_duplicar.append(item.copy())
             with c7:
                 st.write("")
                 st.write("")
                 if len(st.session_state.cesta_aplicacao) > 1:
                     if st.button("🗑️", key=f"del_{item['id']}", use_container_width=True):
+                        sincronizar_estado_widgets()
                         itens_para_remover.append(item["id"])
 
             vol_base = float(mapa_volumes.get(item["especie_ref"], 0.0))
@@ -1067,6 +1151,7 @@ def main() -> None:
             st.rerun()
 
         if st.button("➕ Adicionar Nova Linha de Aplicação"):
+            sincronizar_estado_widgets()
             st.session_state.cesta_aplicacao.append({
                 "id": st.session_state.next_id,
                 "especie_ref": opcoes_ref_volume[0] if opcoes_ref_volume else "Total Fábrica de Ração",
