@@ -33,10 +33,10 @@ CATEGORIAS_OFICIAIS = [
 ]
 
 ETAPAS_NAVEGACAO = [
-    "0. Cadastro do Cliente & Consultor",
-    "1. Misturadores & Volumes por Espécie",
-    "2. Consulta de FT & Cesta de Aplicação",
-    "3. Simulação de Faturamento & Proposta PDF (US$)",
+    "0. Cadastro Cliente",
+    "1. Produção",
+    "2. Produtos & Dosagens",
+    "3. Faturamento & Proposta",
 ]
 
 COLUNAS_PRODUTOS = [
@@ -268,13 +268,13 @@ def carregar_base_normalizada() -> Tuple[pd.DataFrame, pd.DataFrame, str, Option
 
 def calcular_entrega_ativos(
     id_produto: str,
-    dosagem_g_ton: float,
+    dosagem_kg_ton: float,
     df_garantias: pd.DataFrame,
 ) -> Dict[str, Any]:
     gar_prod = df_garantias[df_garantias["id_produto"] == id_produto]
-    if gar_prod.empty or dosagem_g_ton <= 0:
+    if gar_prod.empty or dosagem_kg_ton <= 0:
         return {
-            "detalhe_texto": "Sem garantia numérica aplicável" if gar_prod.empty else "Dosagem 0 g/ton",
+            "detalhe_texto": "Sem garantia numérica aplicável" if gar_prod.empty else "Dosagem 0,000 kg/ton",
             "ppm_primarios": 0.0,
             "ppm_sinergistas": 0.0,
             "tem_ppm": False,
@@ -303,7 +303,7 @@ def calcular_entrega_ativos(
             continue
 
         if unidade == "%":
-            ppm_mol = dosagem_g_ton * (float(val) / 100.0)
+            ppm_mol = dosagem_kg_ton * float(val) * 10.0
             tem_ppm = True
             detalhes.append(f"{ativo}: {fmt_br(ppm_mol, 1)} ppm")
             if ativo not in ativos_excluidos_soma:
@@ -312,13 +312,13 @@ def calcular_entrega_ativos(
                 else:
                     ppm_primarios += ppm_mol
         elif unidade.lower() == "mg/kg":
-            ppm_mol = dosagem_g_ton * (float(val) / 1_000_000.0)
+            ppm_mol = dosagem_kg_ton * (float(val) / 1000.0)
             tem_ppm = True
             detalhes.append(f"{ativo}: {fmt_br(ppm_mol, 3)} ppm")
             if ativo not in ativos_excluidos_soma:
                 ppm_primarios += ppm_mol
         elif unidade.upper() == "UFC/G":
-            ufc_g_substrato = (dosagem_g_ton * float(val)) / 1_000_000.0
+            ufc_g_substrato = dosagem_kg_ton * float(val)
             detalhes.append(f"{ativo}: {ufc_g_substrato:.2e} UFC/g".replace(".", ","))
         else:
             detalhes.append(f"{ativo}: {val} {unidade}")
@@ -486,7 +486,7 @@ def gerar_pdf_proposta(
     col_preco = f"Preço {incoterm}"
     if modo_tecnico:
         headers = ["Produto / Descrição", "Dosagem", "Qtd. mensal", col_preco, "Custo/ton", "Observação / Aplicação"]
-        widths = [50, 20, 24, 24, 22, 40]
+        widths = [50, 22, 24, 24, 22, 38]
         aligns = ["L", "C", "R", "R", "R", "L"]
     else:
         headers = ["Produto / Descrição", "Quantidade mensal", col_preco, "Observação / Aplicação"]
@@ -514,7 +514,7 @@ def gerar_pdf_proposta(
         if modo_tecnico:
             valores = [
                 desc_prod,
-                f"{fmt_br(lp['dosagem'], 0)} g/t",
+                f"{fmt_br(lp['dosagem'], 3)} kg/t",
                 qtd_str,
                 preco_str,
                 f"USD {fmt_br(lp['custo_ton'], 2)}",
@@ -637,9 +637,9 @@ def inicializar_sessao(lista_produtos: List[str]) -> None:
                 "especie_ref": "Espécie: Aves",
                 "ponto_aplicacao": "Misturador",
                 "produto": prod_inicial,
-                "dosagem": 500.0,
+                "dosagem": 0.0,
                 "observacao": "",
-                "preco_kg": 15.0,
+                "preco_kg": 0.0,
                 "share": 100,
             }
         ]
@@ -668,7 +668,6 @@ def main() -> None:
         return
 
     st.title("🌾 Ecossistema Comercial - Fábricas de Ração (US$)")
-    st.markdown("Suporte técnico-comercial para fábricas de ração: Misturadores, Volumes por Espécie, FTs, Cesta Multi-Ponto e Proposta em US$.")
 
     df_produtos, df_garantias, horario_sync, erro_carga = carregar_base_normalizada()
 
@@ -705,7 +704,7 @@ def main() -> None:
     total_fabrica_ton = mapa_volumes.get("Total Fábrica de Ração", 0.0)
 
     if modulo == ETAPAS_NAVEGACAO[0]:
-        st.header("Etapa 0: Identificação do Consultor, Cliente e Histórico (CRM)")
+        st.header("0. Cadastro Cliente")
         col_forn, col_cli = st.columns(2)
         with col_forn:
             st.subheader("👔 Dados do Fornecedor (Consultor CFS)")
@@ -752,7 +751,7 @@ def main() -> None:
         renderizar_setas_navegacao(0)
 
     elif modulo == ETAPAS_NAVEGACAO[1]:
-        st.header("Etapa 1: Misturadores da Planta e Volumes por Espécie")
+        st.header("1. Produção")
         if st.session_state.cliente_nome:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome}")
 
@@ -860,13 +859,26 @@ def main() -> None:
             st.rerun()
 
         if st.button("➕ Adicionar espécie"):
+            especies_ja_usadas = {str(x.get("especie", "")) for x in st.session_state.volumes_especies}
+            prox_esp = next((e for e in ESPECIES_OPCOES if e not in especies_ja_usadas), "Suínos")
             st.session_state.volumes_especies.append({
                 "id": st.session_state.next_especie_id,
-                "especie": "Suínos",
+                "especie": prox_esp,
                 "volume_ton": 0.0,
                 "observacao": "",
             })
             st.session_state.next_especie_id += 1
+            st.session_state.cesta_aplicacao.append({
+                "id": st.session_state.next_id,
+                "especie_ref": f"Espécie: {prox_esp}",
+                "ponto_aplicacao": "Misturador",
+                "produto": lista_produtos[0] if lista_produtos else "",
+                "dosagem": 0.0,
+                "observacao": "",
+                "preco_kg": 0.0,
+                "share": 100,
+            })
+            st.session_state.next_id += 1
             st.rerun()
 
         mapa_volumes = consolidar_volumes_especies(st.session_state.volumes_especies)
@@ -883,11 +895,26 @@ def main() -> None:
         renderizar_setas_navegacao(1)
 
     elif modulo == ETAPAS_NAVEGACAO[2]:
-        st.header("Etapa 2: Portfólio de FTs (6 Categorias) & Cesta de Aplicação")
+        st.header("2. Produtos & Dosagens")
         if st.session_state.cliente_nome:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} | **Volume Total:** {fmt_br(total_fabrica_ton, 0)} ton/mês")
 
         chaves_esp_ativas = [k for k in mapa_volumes.keys() if k != "Total Fábrica de Ração"]
+        refs_existentes_cesta = {str(it.get("especie_ref", "")) for it in st.session_state.cesta_aplicacao}
+        for chave_esp in chaves_esp_ativas:
+            if chave_esp not in refs_existentes_cesta:
+                st.session_state.cesta_aplicacao.append({
+                    "id": st.session_state.next_id,
+                    "especie_ref": chave_esp,
+                    "ponto_aplicacao": "Misturador",
+                    "produto": lista_produtos[0] if lista_produtos else "",
+                    "dosagem": 0.0,
+                    "observacao": "",
+                    "preco_kg": 0.0,
+                    "share": 100,
+                })
+                st.session_state.next_id += 1
+
         if chaves_esp_ativas:
             st.caption("🐾 **Espécies carregadas da Etapa 1:** " + " | ".join(
                 f"{k.replace('Espécie: ', '')} ({fmt_br(mapa_volumes[k], 0)} ton/mês)" for k in chaves_esp_ativas
@@ -929,7 +956,7 @@ def main() -> None:
                     ids_validos &= ids_com_ativo
                 df_ft_view = df_ft_view[df_ft_view["id_produto"].isin(ids_validos)]
 
-            colunas_exibicao = ["categoria_oficial", "produto", "estado_fisico", "garantias_resumo", "limite_regulatorio", "composicao", "ft_revisao", "ft_data"]
+            colunas_exibicao = ["categoria_oficial", "produto", "estado_fisico", "garantias_resumo", "composicao", "ft_revisao", "ft_data"]
             if df_ft_view.empty:
                 st.warning("Nenhum produto encontrado com a combinação de filtros selecionada.")
             else:
@@ -939,7 +966,6 @@ def main() -> None:
                         "produto": "Produto",
                         "estado_fisico": "Estado Físico",
                         "garantias_resumo": "Garantias Declaradas",
-                        "limite_regulatorio": "Limite Regulatório",
                         "composicao": "Composição (Referência)",
                         "ft_revisao": "Revisão FT",
                         "ft_data": "Data FT",
@@ -972,10 +998,10 @@ def main() -> None:
                 item["produto"] = st.selectbox(f"Produto #{idx + 1}:", options=lista_produtos, index=prod_idx, key=f"prod_{item['id']}")
             with c4:
                 item["dosagem"] = input_numero_br(
-                    f"g/ton #{idx + 1}:",
-                    value=float(item["dosagem"]),
+                    f"kg/ton #{idx + 1}:",
+                    value=float(item.get("dosagem", 0.0)),
                     key=f"dose_{item['id']}",
-                    casas=1,
+                    casas=3,
                     min_value=0.0,
                 )
             with c5:
@@ -998,20 +1024,19 @@ def main() -> None:
                         itens_para_remover.append(item["id"])
 
             vol_base = float(mapa_volumes.get(item["especie_ref"], 0.0))
-            consumo_linha_kg = (vol_base * float(item["dosagem"])) / 1000.0
+            consumo_linha_kg = vol_base * float(item["dosagem"])
             total_kg_geral += consumo_linha_kg
             info_p = mapa_produtos.get(item["produto"], {})
             id_prod = str(info_p.get("id_produto", ""))
             est_fisico = str(info_p.get("estado_fisico", ""))
             comp_str = str(info_p.get("composicao", ""))
-            limite_reg = str(info_p.get("limite_regulatorio", ""))
             rev_ft = str(info_p.get("ft_revisao", ""))
             entrega = calcular_entrega_ativos(id_prod, float(item["dosagem"]), df_garantias)
 
             nota_dupla = f" *(Nota: {entrega['observacao_dupla']})*" if entrega["observacao_dupla"] else ""
             st.caption(
                 f"📌 **{item['produto']} ({est_fisico} | {rev_ft})** | **Ponto:** {item['ponto_aplicacao']} | "
-                f"**Entrega:** {entrega['detalhe_texto']}{nota_dupla} | **Limite Reg.:** {limite_reg} | **Composição:** {comp_str}"
+                f"**Entrega:** {entrega['detalhe_texto']}{nota_dupla} | **Composição:** {comp_str}"
             )
             st.markdown("---")
 
@@ -1022,7 +1047,7 @@ def main() -> None:
                 "Ponto de Aplicação": item["ponto_aplicacao"],
                 "Produto Comercial": item["produto"],
                 "Estado Físico": est_fisico,
-                "Dosagem (g/ton)": fmt_br(float(item["dosagem"]), 1),
+                "Dosagem (kg/ton)": fmt_br(float(item["dosagem"]), 3),
                 "Entrega por Molécula": entrega["detalhe_texto"],
                 "Ativos Primários (ppm)": fmt_br(entrega["ppm_primarios"], 2) if entrega["tem_ppm"] else "N/A",
                 "Observação": item["observacao"],
@@ -1047,9 +1072,9 @@ def main() -> None:
                 "especie_ref": opcoes_ref_volume[0] if opcoes_ref_volume else "Total Fábrica de Ração",
                 "ponto_aplicacao": "Misturador",
                 "produto": lista_produtos[0] if lista_produtos else "",
-                "dosagem": 500.0,
+                "dosagem": 0.0,
                 "observacao": "",
-                "preco_kg": 15.0,
+                "preco_kg": 0.0,
                 "share": 100,
             })
             st.session_state.next_id += 1
@@ -1063,7 +1088,7 @@ def main() -> None:
         renderizar_setas_navegacao(2)
 
     elif modulo == ETAPAS_NAVEGACAO[3]:
-        st.header("Etapa 3: Simulador de Faturamento (US$), Share (%) e Proposta PDF")
+        st.header("3. Faturamento & Proposta")
         if st.session_state.cliente_nome:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} (CNPJ: {st.session_state.cliente_cnpj or 'N/A'})")
 
@@ -1076,7 +1101,7 @@ def main() -> None:
         for idx, item in enumerate(st.session_state.cesta_aplicacao):
             vol_base = float(mapa_volumes.get(item.get("especie_ref", ""), 0.0))
             dosagem = float(item["dosagem"])
-            consumo_kg_100 = (vol_base * dosagem) / 1000.0
+            consumo_kg_100 = vol_base * dosagem
             info_p = mapa_produtos.get(item["produto"], {})
             id_prod = str(info_p.get("id_produto", ""))
             entrega = calcular_entrega_ativos(id_prod, dosagem, df_garantias)
@@ -1085,11 +1110,11 @@ def main() -> None:
             c_fin1, c_fin2, c_fin3, c_fin4 = st.columns([3, 2, 2, 3])
             with c_fin1:
                 st.markdown(f"**{idx + 1}. {item['produto']}** *({item.get('especie_ref', '')} | {item.get('ponto_aplicacao', '')})*")
-                st.caption(f"Dosagem: {fmt_br(dosagem, 0)} g/ton | {entrega['detalhe_texto']} | Obs: {item.get('observacao') or 'N/A'}")
+                st.caption(f"Dosagem: {fmt_br(dosagem, 3)} kg/ton | {entrega['detalhe_texto']} | Obs: {item.get('observacao') or 'N/A'}")
             with c_fin2:
                 item["preco_kg"] = input_numero_br(
                     f"Preço US$/kg (#{idx + 1}):",
-                    value=float(item.get("preco_kg", 15.0)),
+                    value=float(item.get("preco_kg", 0.0)),
                     key=f"preco_{item['id']}",
                     casas=2,
                     min_value=0.0,
@@ -1108,7 +1133,7 @@ def main() -> None:
             share = int(item["share"])
             consumo_real_kg = consumo_kg_100 * (share / 100.0)
             faturamento_item = consumo_real_kg * preco_kg
-            custo_ton_tratada = (dosagem / 1000.0) * preco_kg
+            custo_ton_tratada = dosagem * preco_kg
 
             vol_faturado_total += consumo_real_kg
             fat_mensal_total += faturamento_item
@@ -1126,7 +1151,7 @@ def main() -> None:
                 "Volume / Espécie": item.get("especie_ref", ""),
                 "Ponto de Aplicação": item.get("ponto_aplicacao", ""),
                 "Produto": item["produto"],
-                "Dosagem (g/ton)": fmt_br(dosagem, 1),
+                "Dosagem (kg/ton)": fmt_br(dosagem, 3),
                 "Entrega por Molécula": entrega["detalhe_texto"],
                 "Observação": item.get("observacao", ""),
                 "Custo Tratamento (US$/ton)": fmt_br(custo_ton_tratada, 2),
@@ -1171,7 +1196,7 @@ def main() -> None:
             "Formato da Tabela no PDF:",
             [
                 "Comercial Enxuta (Produto, Qtd., Preço, Observação)",
-                "Técnica-Comercial (+ Dosagem g/ton e Custo/ton USD)",
+                "Técnica-Comercial (+ Dosagem kg/ton e Custo/ton USD)",
             ],
             horizontal=True,
         )
