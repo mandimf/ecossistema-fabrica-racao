@@ -1,6 +1,6 @@
 import hmac
-import re
 import os
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -30,6 +30,13 @@ CATEGORIAS_OFICIAIS = [
     "Salplus",
     "AnOx Naturais",
     "Outros",
+]
+
+ETAPAS_NAVEGACAO = [
+    "0. Cadastro do Cliente & Consultor",
+    "1. Misturadores & Volumes por Espécie",
+    "2. Consulta de FT & Cesta de Aplicação",
+    "3. Simulação de Faturamento & Proposta PDF (US$)",
 ]
 
 COLUNAS_PRODUTOS = [
@@ -127,7 +134,7 @@ def input_numero_br(
         )
     num, ok = parse_numero_br(raw, float(value))
     if not ok:
-        st.warning(f"Valor inválido em '{label}'. Use números (ex.: 1.250,50).")
+        st.warning(f"Valor inválido em '{label}'. Use números (ex.: 100).")
         return float(value)
     if min_value is not None and num < min_value:
         num = min_value
@@ -334,7 +341,7 @@ def consolidar_volumes_especies(especies_lista: List[Dict[str, Any]]) -> Dict[st
     total_geral = 0.0
     for item in especies_lista:
         esp = str(item.get("especie", "Outros")).strip() or "Outros"
-        vol = max(float(item.get("volume_ton", 0.0)), 0.0)
+        vol = float(round(max(float(item.get("volume_ton", 0.0)), 0.0)))
         totais_por_especie[esp] = totais_por_especie.get(esp, 0.0) + vol
         total_geral += vol
 
@@ -343,6 +350,34 @@ def consolidar_volumes_especies(especies_lista: List[Dict[str, Any]]) -> Dict[st
         mapa_volumes[f"Espécie: {esp}"] = vol
     mapa_volumes["Total Fábrica de Ração"] = total_geral
     return mapa_volumes
+
+
+def _ir_para_etapa(destino_etapa: str) -> None:
+    st.session_state["nav_etapa"] = destino_etapa
+
+
+def renderizar_setas_navegacao(indice_atual: int) -> None:
+    st.markdown("---")
+    col_ant, _, col_prox = st.columns([1.6, 2.8, 1.6])
+    with col_ant:
+        if indice_atual > 0:
+            st.button(
+                "⬅️ Etapa Anterior",
+                key=f"nav_ant_{indice_atual}",
+                use_container_width=True,
+                on_click=_ir_para_etapa,
+                args=(ETAPAS_NAVEGACAO[indice_atual - 1],),
+            )
+    with col_prox:
+        if indice_atual < len(ETAPAS_NAVEGACAO) - 1:
+            st.button(
+                "Próxima Etapa ➡️",
+                key=f"nav_prox_{indice_atual}",
+                type="primary",
+                use_container_width=True,
+                on_click=_ir_para_etapa,
+                args=(ETAPAS_NAVEGACAO[indice_atual + 1],),
+            )
 
 
 class PropostaCFSPDF(FPDF):
@@ -550,6 +585,7 @@ def gerar_pdf_proposta(
 
 def inicializar_sessao(lista_produtos: List[str]) -> None:
     defaults: Dict[str, Any] = {
+        "nav_etapa": ETAPAS_NAVEGACAO[0],
         "consultor_nome": "",
         "consultor_email": "",
         "consultor_telefone": "",
@@ -649,14 +685,12 @@ def main() -> None:
 
         st.markdown("---")
         st.header("🧭 Navegação")
+        if "nav_etapa" not in st.session_state:
+            st.session_state["nav_etapa"] = ETAPAS_NAVEGACAO[0]
         modulo = st.radio(
             "Selecione a Etapa:",
-            [
-                "0. Cadastro do Cliente & Consultor",
-                "1. Misturadores & Volumes por Espécie",
-                "2. Consulta de FT & Cesta de Aplicação",
-                "3. Simulação de Faturamento & Proposta PDF (US$)",
-            ],
+            ETAPAS_NAVEGACAO,
+            key="nav_etapa",
         )
 
     if erro_carga or df_produtos.empty:
@@ -670,7 +704,7 @@ def main() -> None:
     mapa_volumes = consolidar_volumes_especies(st.session_state.volumes_especies)
     total_fabrica_ton = mapa_volumes.get("Total Fábrica de Ração", 0.0)
 
-    if modulo == "0. Cadastro do Cliente & Consultor":
+    if modulo == ETAPAS_NAVEGACAO[0]:
         st.header("Etapa 0: Identificação do Consultor, Cliente e Histórico (CRM)")
         col_forn, col_cli = st.columns(2)
         with col_forn:
@@ -698,7 +732,7 @@ def main() -> None:
                     "CNPJ": st.session_state.cliente_cnpj.strip(),
                     "Contato": st.session_state.cliente_contato.strip(),
                     "Misturadores": len(st.session_state.misturadores),
-                    "Total Ração (ton/mês)": fmt_br(total_fabrica_ton, 1),
+                    "Total Ração (ton/mês)": fmt_br(total_fabrica_ton, 0),
                     "Itens na Cesta": len(st.session_state.cesta_aplicacao),
                 })
                 st.success(f"Simulação para '{st.session_state.cliente_nome}' salva no histórico.")
@@ -715,13 +749,15 @@ def main() -> None:
         else:
             st.info("Nenhuma simulação salva nesta sessão ainda.")
 
-    elif modulo == "1. Misturadores & Volumes por Espécie":
+        renderizar_setas_navegacao(0)
+
+    elif modulo == ETAPAS_NAVEGACAO[1]:
         st.header("Etapa 1: Misturadores da Planta e Volumes por Espécie")
         if st.session_state.cliente_nome:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome}")
 
         st.subheader("⚙️ Misturadores da Fábrica")
-        st.caption("Cadastre um ou mais misturadores e registre observações internas de coleta (não precisam constar na proposta).")
+        st.caption("Cadastre um ou mais misturadores e registre observações internas de coleta.")
 
         mist_remover: List[int] = []
         total_batelada_ton = 0.0
@@ -733,7 +769,7 @@ def main() -> None:
                     f"Tamanho Misturador #{idx + 1}:",
                     value=float(m.get("tamanho", 2000.0)),
                     key=f"mist_tam_{m['id']}",
-                    casas=1,
+                    casas=0,
                     min_value=0.0,
                 )
             with mc2:
@@ -779,7 +815,7 @@ def main() -> None:
 
         st.markdown("---")
         st.subheader("🐾 Volumes por Espécie (ton/mês)")
-        st.caption("Selecione a espécie, informe o volume mensal e preencha a observação interna (não precisa constar na proposta).")
+        st.caption("Selecione a espécie, informe o volume mensal e preencha a observação interna.")
 
         esp_remover: List[int] = []
         for idx, sp in enumerate(st.session_state.volumes_especies):
@@ -794,12 +830,16 @@ def main() -> None:
                     key=f"esp_sel_{sp['id']}",
                 )
             with ec2:
-                sp["volume_ton"] = input_numero_br(
-                    f"Volume (ton/mês) #{idx + 1}:",
-                    value=float(sp.get("volume_ton", 0.0)),
-                    key=f"esp_vol_{sp['id']}",
-                    casas=1,
-                    min_value=0.0,
+                sp["volume_ton"] = float(
+                    round(
+                        input_numero_br(
+                            f"Volume (ton/mês) #{idx + 1}:",
+                            value=float(sp.get("volume_ton", 0.0)),
+                            key=f"esp_vol_{sp['id']}",
+                            casas=0,
+                            min_value=0.0,
+                        )
+                    )
                 )
             with ec3:
                 sp["observacao"] = st.text_input(
@@ -833,30 +873,49 @@ def main() -> None:
         total_fabrica_ton = mapa_volumes.get("Total Fábrica de Ração", 0.0)
 
         st.markdown("---")
-        st.success(f"📊 **Volume Total da Fábrica de Ração:** {fmt_br(total_fabrica_ton, 1)} ton/mês")
+        st.success(f"📊 **Volume Total da Fábrica de Ração:** {fmt_br(total_fabrica_ton, 0)} ton/mês")
         chaves_esp = [k for k in mapa_volumes.keys() if k != "Total Fábrica de Ração"]
         if chaves_esp:
             cols_esp = st.columns(min(len(chaves_esp), 4))
             for i, chave in enumerate(chaves_esp):
-                cols_esp[i % len(cols_esp)].metric(chave, f"{fmt_br(mapa_volumes[chave], 1)} ton/mês")
+                cols_esp[i % len(cols_esp)].metric(chave, f"{fmt_br(mapa_volumes[chave], 0)} ton/mês")
 
-    elif modulo == "2. Consulta de FT & Cesta de Aplicação":
+        renderizar_setas_navegacao(1)
+
+    elif modulo == ETAPAS_NAVEGACAO[2]:
         st.header("Etapa 2: Portfólio de FTs (6 Categorias) & Cesta de Aplicação")
         if st.session_state.cliente_nome:
-            st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} | **Volume Total:** {fmt_br(total_fabrica_ton, 1)} ton/mês")
+            st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} | **Volume Total:** {fmt_br(total_fabrica_ton, 0)} ton/mês")
+
+        chaves_esp_ativas = [k for k in mapa_volumes.keys() if k != "Total Fábrica de Ração"]
+        if chaves_esp_ativas:
+            st.caption("🐾 **Espécies carregadas da Etapa 1:** " + " | ".join(
+                f"{k.replace('Espécie: ', '')} ({fmt_br(mapa_volumes[k], 0)} ton/mês)" for k in chaves_esp_ativas
+            ))
 
         with st.expander("🔍 Consultar Catálogo Oficial (6 Categorias) e Filtrar por Princípio Ativo", expanded=True):
             cats_presentes = [c for c in CATEGORIAS_OFICIAIS if c in df_produtos["categoria_oficial"].unique()]
             est_disp = sorted(df_produtos["estado_fisico"].dropna().unique().tolist())
             ativos_disp = sorted(df_garantias["ativo_padronizado"].dropna().unique().tolist())
 
-            col_f1, col_f2, col_f3 = st.columns(3)
+            col_f1, col_f2, col_f3, col_f4 = st.columns([2.2, 1.8, 2.2, 2.0])
             with col_f1:
                 f_cat = st.multiselect("Categoria (6 linhas oficiais):", options=cats_presentes, default=cats_presentes)
             with col_f2:
                 f_est = st.multiselect("Estado Físico:", options=est_disp, default=est_disp)
             with col_f3:
                 f_ativos = st.multiselect("Conter Princípio(s) Ativo(s):", options=ativos_disp)
+            with col_f4:
+                f_especies_ref = st.multiselect(
+                    "Espécies da Fábrica (Etapa 1):",
+                    options=chaves_esp_ativas,
+                    default=chaves_esp_ativas,
+                )
+
+            if f_especies_ref:
+                st.caption("Espécies selecionadas: " + ", ".join(
+                    f"{e.replace('Espécie: ', '')}: {fmt_br(mapa_volumes.get(e, 0.0), 0)} ton/mês" for e in f_especies_ref
+                ))
 
             df_ft_view = df_produtos.copy()
             if f_cat:
@@ -959,7 +1018,7 @@ def main() -> None:
             resumo_cesta.append({
                 "Ponto": idx + 1,
                 "Volume / Espécie": item["especie_ref"],
-                "Volume (ton/mês)": fmt_br(vol_base, 1),
+                "Volume (ton/mês)": fmt_br(vol_base, 0),
                 "Ponto de Aplicação": item["ponto_aplicacao"],
                 "Produto Comercial": item["produto"],
                 "Estado Físico": est_fisico,
@@ -1001,7 +1060,9 @@ def main() -> None:
         st.dataframe(df_resumo, use_container_width=True, hide_index=True)
         st.success(f"📦 **Volume Físico Total Estimado na Conta:** {fmt_br(total_kg_geral, 2)} kg / mês")
 
-    elif modulo == "3. Simulação de Faturamento & Proposta PDF (US$)":
+        renderizar_setas_navegacao(2)
+
+    elif modulo == ETAPAS_NAVEGACAO[3]:
         st.header("Etapa 3: Simulador de Faturamento (US$), Share (%) e Proposta PDF")
         if st.session_state.cliente_nome:
             st.info(f"🏭 **Fábrica Ativa:** {st.session_state.cliente_nome} (CNPJ: {st.session_state.cliente_cnpj or 'N/A'})")
@@ -1174,6 +1235,8 @@ def main() -> None:
             mime="application/pdf",
             type="primary",
         )
+
+        renderizar_setas_navegacao(3)
 
 
 if __name__ == "__main__":
